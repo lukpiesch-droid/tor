@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121417">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tor">
+<title>Tor-Fernsteuerung</title>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --bg: #121417; --karte: #1c1f24; --rand: #2a2f36; --text: #e8eaed; --leise: #9aa0a6;
+    --ok: #34a853; --warn: #f9ab00; --fehler: #ea4335;
+    --auf: #1e8e3e; --zu: #c5221f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 32px; }
+  h1 { font-size: 20px; margin: 4px 0 14px; font-weight: 600; }
+  .status { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 18px; }
+  .pille { background: var(--karte); border: 1px solid var(--rand); border-radius: 10px;
+    padding: 8px 10px; font-size: 13px; }
+  .pille b { display: block; font-size: 12px; color: var(--leise); font-weight: 500; }
+  .pille span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    margin-right: 6px; background: var(--leise); vertical-align: 1px; }
+  .pille[data-z="ok"] span::before { background: var(--ok); }
+  .pille[data-z="warten"] span::before { background: var(--warn); }
+  .pille[data-z="fehler"] span::before { background: var(--fehler); }
+  .knoepfe { display: grid; gap: 14px; }
+  .knopf { position: relative; overflow: hidden; border: 0; border-radius: 18px; padding: 34px 16px;
+    color: #fff; font-size: 26px; font-weight: 700; letter-spacing: .04em; cursor: pointer;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+  .knopf small { display: block; font-size: 12px; font-weight: 400; opacity: .8; letter-spacing: 0; margin-top: 4px; }
+  .knopf.auf { background: var(--auf); }
+  .knopf.zu  { background: var(--zu); }
+  .knopf::before { content: ""; position: absolute; inset: 0; width: 0; background: rgba(255,255,255,.25); }
+  .knopf.haelt::before { width: 100%; transition: width var(--haltezeit, 700ms) linear; }
+  .knopf:disabled { opacity: .45; }
+  .knopf span { position: relative; }
+  #meldung { min-height: 48px; margin: 16px 0 6px; padding: 12px 14px; border-radius: 12px;
+    background: var(--karte); border: 1px solid var(--rand); font-weight: 600; }
+  #meldung[data-z="ok"] { border-color: var(--ok); color: var(--ok); }
+  #meldung[data-z="warten"] { border-color: var(--warn); color: var(--warn); }
+  #meldung[data-z="fehler"] { border-color: var(--fehler); color: var(--fehler); }
+  #info { font-size: 12px; color: var(--leise); min-height: 16px; }
+  #verlauf { list-style: none; padding: 0; margin: 10px 0 0; font-size: 13px; color: var(--leise); }
+  #verlauf li { padding: 4px 0; border-bottom: 1px solid var(--rand); }
+  details { margin-top: 22px; background: var(--karte); border: 1px solid var(--rand); border-radius: 12px; padding: 4px 14px; }
+  summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+  label { display: block; font-size: 13px; color: var(--leise); margin: 10px 0 4px; }
+  input, textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--rand);
+    background: var(--bg); color: var(--text); font: inherit; }
+  textarea { font-size: 12px; height: 80px; }
+  .zeile { display: flex; gap: 8px; margin: 14px 0; flex-wrap: wrap; }
+  .zeile button { flex: 1; padding: 11px; border-radius: 8px; border: 1px solid var(--rand);
+    background: #2b313a; color: var(--text); font: inherit; cursor: pointer; }
+  .zeile button.haupt { background: #1a73e8; border-color: #1a73e8; }
+  .hinweis { font-size: 12px; color: var(--leise); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tor-Fernsteuerung</h1>
+
+  <div class="status">
+    <div class="pille" id="st-broker"><b>Broker</b><span>–</span></div>
+    <div class="pille" id="st-gateway"><b>Gateway</b><span>–</span></div>
+    <div class="pille" id="st-aktor"><b>Aktor</b><span>–</span></div>
+  </div>
+
+  <div class="knoepfe">
+    <button class="knopf auf" id="knopf-auf"><span>AUF<small>gedrückt halten</small></span></button>
+    <button class="knopf zu" id="knopf-zu"><span>ZU<small>gedrückt halten</small></span></button>
+  </div>
+
+  <div id="meldung" data-z="">Bereit.</div>
+  <div id="info"></div>
+  <ul id="verlauf"></ul>
+
+  <details id="einstellungen">
+    <summary>Einstellungen</summary>
+    <label for="e-host">Broker-Adresse (aus der EMQX-Übersicht)</label>
+    <input id="e-host" placeholder="xxxxxxxx.aka.eu-central-1.emqxsl.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="e-port">WebSocket-Port</label>
+    <input id="e-port" inputmode="numeric" placeholder="8084">
+    <label for="e-benutzer">Benutzer (fürs Handy)</label>
+    <input id="e-benutzer" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="e-passwort">Passwort</label>
+    <input id="e-passwort" type="password" autocomplete="off">
+    <label for="e-basis">Themen-Basis (wie THEMA_BASIS im Gateway)</label>
+    <input id="e-basis" placeholder="tunnel/tor1" autocapitalize="off" spellcheck="false">
+    <label for="e-schluessel">Befehls-Schlüssel (wie BEFEHLS_SCHLUESSEL im Gateway)</label>
+    <input id="e-schluessel" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="zeile">
+      <button class="haupt" id="b-speichern">Speichern &amp; verbinden</button>
+    </div>
+    <div class="zeile">
+      <button id="b-link">Einrichtungs-Link erzeugen</button>
+      <button id="b-loeschen">Alles löschen</button>
+    </div>
+    <textarea id="e-link" readonly hidden></textarea>
+    <p class="hinweis" id="link-hinweis" hidden>Dieser Link enthält Passwort und Schlüssel. Nur an dich selbst
+      schicken und einmal auf dem Handy öffnen – die Seite übernimmt die Werte und entfernt sie aus der Adresszeile.</p>
+    <p class="hinweis">Die Einstellungen bleiben nur in diesem Browser auf diesem Gerät gespeichert.</p>
+  </details>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---- SHA-256 / HMAC-SHA256 (reines JavaScript, läuft auch ohne HTTPS) ----
+  const K256 = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+  function sha256(bytes) {
+    const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                               0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    const l = bytes.length;
+    const total = ((l + 9 + 63) >> 6) << 6;
+    const buf = new Uint8Array(total);
+    buf.set(bytes);
+    buf[l] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(total - 4, (l * 8) >>> 0);
+    dv.setUint32(total - 8, Math.floor(l / 0x20000000));
+    const W = new Uint32Array(64);
+    for (let off = 0; off < total; off += 64) {
+      for (let i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4);
+      for (let i = 16; i < 64; i++) {
+        const a = W[i - 15], b = W[i - 2];
+        const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+        const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K256[i] + W[i]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+    }
+    const out = new Uint8Array(32);
+    const odv = new DataView(out.buffer);
+    for (let i = 0; i < 8; i++) odv.setUint32(i * 4, H[i]);
+    return out;
+  }
+  function hmacSha256Hex(schluessel, text) {
+    const enc = new TextEncoder();
+    let k = enc.encode(schluessel);
+    if (k.length > 64) k = sha256(k);
+    const block = new Uint8Array(64);
+    block.set(k);
+    const msg = enc.encode(text);
+    const inner = new Uint8Array(64 + msg.length);
+    const outer = new Uint8Array(64 + 32);
+    for (let i = 0; i < 64; i++) { inner[i] = block[i] ^ 0x36; outer[i] = block[i] ^ 0x5c; }
+    inner.set(msg, 64);
+    outer.set(sha256(inner), 64);
+    return Array.from(sha256(outer), x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  // ---- Einstellungen ----
+  const SPEICHER = "esp32tunnel.einstellungen.v1";
+  const HALTEZEIT_MS = 700;
+  const ANTWORT_TIMEOUT_MS = 8000;
+  let cfg = null;
+  let client = null;
+  const offen = new Map();   // nonce -> { befehl, timer }
+
+  const $ = (id) => document.getElementById(id);
+  const felder = ["host", "port", "benutzer", "passwort", "basis", "schluessel"];
+
+  function laden() {
+    try { return JSON.parse(localStorage.getItem(SPEICHER)) || null; } catch (e) { return null; }
+  }
+  function speichern(c) {
+    try { localStorage.setItem(SPEICHER, JSON.stringify(c)); return true; } catch (e) { return false; }
+  }
+  function vollstaendig(c) {
+    return !!(c && c.host && c.benutzer && c.passwort && c.basis && c.schluessel);
+  }
+  function formularFuellen() {
+    felder.forEach((f) => { $("e-" + f).value = (cfg && cfg[f]) || ""; });
+    if (!$("e-host").value) $("e-host").value = "c4b17aa1.aka.eu-central-1.emqxsl.com";
+    if (!$("e-port").value) $("e-port").value = "8084";
+    if (!$("e-basis").value) $("e-basis").value = "tunnel/tor1";
+  }
+  function formularLesen() {
+    const c = {};
+    felder.forEach((f) => { c[f] = $("e-" + f).value.trim(); });
+    c.host = c.host.replace(/^(wss?|mqtts?):\/\//, "").replace(/[:\/].*$/, "");
+    c.basis = c.basis.replace(/\/+$/, "");
+    c.port = parseInt(c.port, 10) || 8084;
+    return c;
+  }
+
+  // Unicode-sicheres Base64 für den Einrichtungs-Link
+  function nachBase64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let s = "";
+    bytes.forEach((b) => { s += String.fromCharCode(b); });
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function ausBase64(b64) {
+    const s = atob(b64.replace(/-/g, "+").replace(/_/g, "/"));
+    return new TextDecoder().decode(Uint8Array.from(s, (ch) => ch.charCodeAt(0)));
+  }
+  function ausLinkUebernehmen() {
+    const m = location.hash.match(/^#einrichtung=([A-Za-z0-9_-]+)$/);
+    if (!m) return;
+    try {
+      const c = JSON.parse(ausBase64(m[1]));
+      if (vollstaendig(c)) { cfg = c; speichern(c); meldung("Einstellungen übernommen.", "ok"); }
+    } catch (e) { meldung("Einrichtungs-Link ist ungültig.", "fehler"); }
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+
+  // ---- Anzeige ----
+  function setzeStatus(was, zustand, text) {
+    const el = $("st-" + was);
+    el.dataset.z = zustand;
+    el.querySelector("span").textContent = text;
+  }
+  function meldung(text, zustand) {
+    const el = $("meldung");
+    el.textContent = text;
+    el.dataset.z = zustand || "";
+    const li = document.createElement("li");
+    li.textContent = new Date().toLocaleTimeString("de-DE") + "  " + text;
+    const liste = $("verlauf");
+    liste.insertBefore(li, liste.firstChild);
+    while (liste.children.length > 6) liste.removeChild(liste.lastChild);
+  }
+  function zufallHex(anzahlBytes) {
+    const b = new Uint8Array(anzahlBytes);
+    crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  }
+
+  // ---- MQTT ----
+  function verbinden() {
+    if (client) { client.end(true); client = null; }
+    setzeStatus("gateway", "", "–");
+    setzeStatus("aktor", "", "–");
+    if (!vollstaendig(cfg)) {
+      setzeStatus("broker", "fehler", "nicht eingerichtet");
+      $("einstellungen").open = true;
+      return;
+    }
+    if (typeof mqtt === "undefined") {
+      setzeStatus("broker", "fehler", "kein Internet?");
+      meldung("MQTT-Bibliothek konnte nicht geladen werden.", "fehler");
+      return;
+    }
+    const basis = cfg.basis;
+    setzeStatus("broker", "warten", "verbinde …");
+    client = mqtt.connect("wss://" + cfg.host + ":" + (cfg.port || 8084) + "/mqtt", {
+      username: cfg.benutzer,
+      password: cfg.passwort,
+      clientId: "handy-" + zufallHex(6),
+      clean: true,
+      keepalive: 30,
+      reconnectPeriod: 3000,
+      connectTimeout: 10000,
+      protocolVersion: 4
+    });
+    client.on("connect", () => {
+      setzeStatus("broker", "ok", "verbunden");
+      client.subscribe([basis + "/gateway", basis + "/aktor", basis + "/antwort", basis + "/info"], { qos: 1 });
+    });
+    client.on("reconnect", () => setzeStatus("broker", "warten", "verbinde …"));
+    client.on("offline", () => {
+      setzeStatus("broker", "fehler", "offline");
+      setzeStatus("gateway", "", "–");
+      setzeStatus("aktor", "", "–");
+    });
+    client.on("error", (e) => {
+      const t = String((e && e.message) || e);
+      setzeStatus("broker", "fehler", /auth|password|username/i.test(t) ? "Login falsch" : "Fehler");
+    });
+    client.on("message", (thema, inhalt) => {
+      const text = new TextDecoder().decode(inhalt);
+      if (thema === basis + "/gateway") {
+        setzeStatus("gateway", text === "online" ? "ok" : "fehler", text);
+      } else if (thema === basis + "/aktor") {
+        setzeStatus("aktor", text === "online" ? "ok" : "fehler", text);
+      } else if (thema === basis + "/info") {
+        $("info").textContent = "Gateway: " + text;
+      } else if (thema === basis + "/antwort") {
+        antwortVerarbeiten(text);
+      }
+    });
+  }
+
+  // Antwort:  OK|AUF|<nonce>   oder   FEHLER|AUF|<nonce>|<Grund>
+  function antwortVerarbeiten(text) {
+    const teile = text.split("|");
+    const art = teile[0], befehl = teile[1], nonce = teile[2] || "", grund = teile.slice(3).join("|");
+    const eintrag = offen.get(nonce);
+    if (!eintrag) {
+      if (art === "FEHLER" && !nonce) meldung("Gateway: " + grund, "fehler");
+      return;   // gehört nicht zu diesem Handy oder ist schon erledigt
+    }
+    clearTimeout(eintrag.timer);
+    offen.delete(nonce);
+    if (art === "OK") {
+      meldung(befehl + " ausgeführt ✓", "ok");
+      if (navigator.vibrate) navigator.vibrate(60);
+    } else {
+      meldung(befehl + " abgelehnt: " + grund, "fehler");
+    }
+  }
+
+  function sendeBefehl(befehl) {
+    if (!client || !client.connected) { meldung("Keine Verbindung zum Broker.", "fehler"); return; }
+    const zeit = Math.floor(Date.now() / 1000);
+    const nonce = zufallHex(8);
+    const daten = befehl + "|" + zeit + "|" + nonce;
+    const signatur = hmacSha256Hex(cfg.schluessel, daten);
+    client.publish(cfg.basis + "/cmd", daten + "|" + signatur, { qos: 1, retain: false });
+    const timer = setTimeout(() => {
+      if (offen.delete(nonce)) meldung(befehl + ": keine Antwort vom Gateway.", "fehler");
+    }, ANTWORT_TIMEOUT_MS);
+    offen.set(nonce, { befehl, timer });
+    meldung(befehl + " gesendet …", "warten");
+  }
+
+  // ---- Knöpfe: gedrückt halten gegen versehentliches Auslösen ----
+  function knopfEinrichten(el, befehl) {
+    let timer = null;
+    el.style.setProperty("--haltezeit", HALTEZEIT_MS + "ms");
+    const start = (ev) => {
+      ev.preventDefault();
+      if (timer) return;
+      el.classList.add("haelt");
+      timer = setTimeout(() => {
+        timer = null;
+        el.classList.remove("haelt");
+        sendeBefehl(befehl);
+      }, HALTEZEIT_MS);
+    };
+    const abbruch = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      el.classList.remove("haelt");
+    };
+    el.addEventListener("pointerdown", start);
+    ["pointerup", "pointerleave", "pointercancel"].forEach((t) => el.addEventListener(t, abbruch));
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+
+  // ---- Start ----
+  cfg = laden();
+  ausLinkUebernehmen();
+  formularFuellen();
+
+  knopfEinrichten($("knopf-auf"), "AUF");
+  knopfEinrichten($("knopf-zu"), "ZU");
+
+  $("b-speichern").addEventListener("click", () => {
+    const c = formularLesen();
+    if (!vollstaendig(c)) { meldung("Bitte alle Felder ausfüllen.", "fehler"); return; }
+    cfg = c;
+    if (!speichern(c)) meldung("Hinweis: Browser speichert nicht dauerhaft.", "warten");
+    $("einstellungen").open = false;
+    verbinden();
+  });
+  $("b-link").addEventListener("click", () => {
+    const c = formularLesen();
+    if (!vollstaendig(c)) { meldung("Erst alle Felder ausfüllen.", "fehler"); return; }
+    const link = location.href.split("#")[0] + "#einrichtung=" + nachBase64(JSON.stringify(c));
+    $("e-link").hidden = false;
+    $("link-hinweis").hidden = false;
+    $("e-link").value = link;
+    $("e-link").select();
+  });
+  $("b-loeschen").addEventListener("click", () => {
+    try { localStorage.removeItem(SPEICHER); } catch (e) { /* egal */ }
+    cfg = null;
+    formularFuellen();
+    $("e-link").hidden = true;
+    $("link-hinweis").hidden = true;
+    verbinden();
+    meldung("Einstellungen gelöscht.", "");
+  });
+
+  // Nach dem Aufwachen des Handys sofort neu verbinden
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && client && !client.connected) client.reconnect();
+  });
+
+  verbinden();
+})();
+</script>
+</body>
+</html>
