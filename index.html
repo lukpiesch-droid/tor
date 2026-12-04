@@ -183,6 +183,9 @@
   let cfg = null;
   let client = null;
   const offen = new Map();   // nonce -> { befehl, timer }
+  let wartend = null;        // Befehl, der auf die Verbindung wartet
+  let letzterFehler = "";
+  const WARTEN_AUF_VERBINDUNG_MS = 10000;
 
   const $ = (id) => document.getElementById(id);
   const felder = ["host", "port", "benutzer", "passwort", "basis", "schluessel"];
@@ -281,21 +284,32 @@
       connectTimeout: 10000,
       protocolVersion: 4
     });
-    client.on("connect", () => {
+    // Ereignisse einer alten, ersetzten Verbindung ignorieren
+    const dieser = client;
+    const on = (ereignis, fn) => dieser.on(ereignis, (...args) => { if (dieser === client) fn(...args); });
+    on("connect", () => {
+      letzterFehler = "";
       setzeStatus("broker", "ok", "verbunden");
       client.subscribe([basis + "/gateway", basis + "/aktor", basis + "/antwort", basis + "/info"], { qos: 1 });
+      if (wartend) {
+        clearTimeout(wartend.timer);
+        const b = wartend.befehl;
+        wartend = null;
+        sendeBefehl(b);
+      }
     });
-    client.on("reconnect", () => setzeStatus("broker", "warten", "verbinde …"));
-    client.on("offline", () => {
+    on("reconnect", () => setzeStatus("broker", "warten", "verbinde …"));
+    on("offline", () => {
       setzeStatus("broker", "fehler", "offline");
       setzeStatus("gateway", "", "–");
       setzeStatus("aktor", "", "–");
     });
-    client.on("error", (e) => {
+    on("error", (e) => {
       const t = String((e && e.message) || e);
+      letzterFehler = t;
       setzeStatus("broker", "fehler", /auth|password|username/i.test(t) ? "Login falsch" : "Fehler");
     });
-    client.on("message", (thema, inhalt) => {
+    on("message", (thema, inhalt) => {
       const text = new TextDecoder().decode(inhalt);
       if (thema === basis + "/gateway") {
         setzeStatus("gateway", text === "online" ? "ok" : "fehler", text);
@@ -329,7 +343,21 @@
   }
 
   function sendeBefehl(befehl) {
-    if (!client || !client.connected) { meldung("Keine Verbindung zum Broker.", "fehler"); return; }
+    if (!client || !client.connected) {
+      if (!vollstaendig(cfg)) { meldung("Bitte zuerst die Einstellungen speichern.", "fehler"); return; }
+      if (wartend) clearTimeout(wartend.timer);
+      meldung("Verbinde mit dem Broker … " + befehl + " wird gleich gesendet.", "warten");
+      wartend = {
+        befehl,
+        timer: setTimeout(() => {
+          wartend = null;
+          meldung("Keine Verbindung zum Broker – Internet prüfen" +
+                  (letzterFehler ? " (" + letzterFehler + ")" : "") + ".", "fehler");
+        }, WARTEN_AUF_VERBINDUNG_MS)
+      };
+      if (!client) verbinden(); else client.reconnect();
+      return;
+    }
     const zeit = Math.floor(Date.now() / 1000);
     const nonce = zufallHex(8);
     const daten = befehl + "|" + zeit + "|" + nonce;
@@ -400,10 +428,14 @@
     meldung("Einstellungen gelöscht.", "");
   });
 
-  // Nach dem Aufwachen des Handys sofort neu verbinden
+  // Handys kappen Verbindungen im Hintergrund oft stillschweigend.
+  // Beim Zurueckkehren deshalb immer eine frische Verbindung aufbauen.
+  let verstecktSeit = 0;
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && client && !client.connected) client.reconnect();
+    if (document.visibilityState === "hidden") { verstecktSeit = Date.now(); return; }
+    if (vollstaendig(cfg) && (!client || !client.connected || Date.now() - verstecktSeit > 5000)) verbinden();
   });
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted && vollstaendig(cfg)) verbinden(); });
 
   verbinden();
 })();
